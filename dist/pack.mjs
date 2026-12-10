@@ -188,6 +188,30 @@ function keyMessage(r) {
   return `Shodan request failed: ${r.error || `HTTP ${r.status}`}`;
 }
 
+const SHODAN_SYNTAX_DOCS = "https://help.shodan.io/the-basics/search-query-fundamentals";
+const SHODAN_FILTERS_DOCS = "https://www.shodan.io/search/filters";
+
+/** Error-triggered query hint with official Shodan docs URLs (zero cost on successful calls). */
+function queryErrorMessage(r) {
+  const base = keyMessage(r);
+  if (r.status === 401 || r.status === 429 || r.status === 0) return base;
+  const err = String(r.error || "");
+  if (r.status === 403 && /\b(OR|AND)\b|operator|corporate|access denied/i.test(err)) {
+    return (
+      `${base} — Tip: this Shodan plan may reject OR/AND operators or restricted filters; ` +
+      `use space-separated implicit AND or separate single-filter queries. ` +
+      `Docs: ${SHODAN_SYNTAX_DOCS} (filters: ${SHODAN_FILTERS_DOCS}).`
+    );
+  }
+  if (r.status === 400 || r.status === 403 || r.status === 422) {
+    return (
+      `${base} — Check filter names/syntax (space = implicit AND, quote values with spaces, e.g. org:"Example Corp" port:443). ` +
+      `Docs: ${SHODAN_SYNTAX_DOCS} (filters: ${SHODAN_FILTERS_DOCS}).`
+    );
+  }
+  return base;
+}
+
 /** A 401 ends the whole run, in the plugins that loop over a selection.
  *
  *  Those four folded every !ok into a per-item `failed` counter, so a typo'd key over a 30-node
@@ -720,7 +744,7 @@ const searchPlugin = {
     identifier: "run.vineyard.plugins.shodan_search",
     content_type: "vineyard:plugin",
     name: "Shodan Search",
-    version: "2.3.0",
+    version: "2.3.1",
     description:
       "Runs a Shodan host search from a query in the Run dialog (no selection) and creates up to 100 matching IP Address nodes per page, each with its Host (\"exposes\"), CVEs as Vulnerability nodes (\"affected by\", up to 25 per IP), hostnames as Domain nodes (\"resolves to\"), Autonomous System (\"announced by\"), Location (\"geolocated to\"), TLS Certificates (\"presents certificate\"), Favicon Hashes (\"has favicon\") and SSH Host Keys (\"presents host key\"), with shodan_tags and, per port, shodan_products, shodan_http_title and shodan_jarm on the IP. Spends 1 query credit when the query uses a filter or for any page after the first; needs a Shodan API key.",
     icon: "search",
@@ -780,7 +804,7 @@ const searchPlugin = {
     const page = Number.isFinite(pageRaw) && pageRaw >= 1 ? Math.floor(pageRaw) : 1;
 
     const r = await shodanGet(ctx, "/shodan/host/search", { query, ...(page > 1 ? { page } : {}) });
-    if (!r.ok) return { summary: keyMessage(r), counts: { ips: 0 } };
+    if (!r.ok) return { summary: queryErrorMessage(r), counts: { ips: 0 } };
     const total = Number(r.body && r.body.total) || 0;
     const matches = (r.body && r.body.matches) || [];
     if (!matches.length) return { summary: `0 results for "${query}" (${total} total match Shodan's index)`, counts: { ips: 0 } };
@@ -843,7 +867,7 @@ const countPlugin = {
     identifier: "run.vineyard.plugins.shodan_count",
     content_type: "vineyard:plugin",
     name: "Shodan Count",
-    version: "2.0.2",
+    version: "2.0.3",
     description:
       "Counts the hosts matching a Shodan search query from the Run dialog (no selection) and reports the total and facet breakdowns (default: country, org, port, product) in the run summary; creates no nodes. Does not spend a query credit; needs a Shodan API key.",
     icon: "chart-bar",
@@ -887,7 +911,7 @@ const countPlugin = {
     const facets = String((ctx.params && ctx.params.facets) ?? "country:5,org:5,port:5,product:5").trim();
 
     const r = await shodanGet(ctx, "/shodan/host/count", { query, facets });
-    if (!r.ok) return { summary: keyMessage(r), counts: {} };
+    if (!r.ok) return { summary: queryErrorMessage(r), counts: {} };
     const total = Number(r.body && r.body.total) || 0;
     const facetOut = (r.body && r.body.facets) || {};
     // A query with no hits still returns every facet as an empty list; printing those is pure
@@ -1292,7 +1316,7 @@ export default {
     identifier: "run.vineyard.pluginpacks.shodan",
     content_type: "vineyard:pluginpack",
     name: "Shodan",
-    version: "2.8.0",
+    version: "2.8.1",
     summary:
       "Shodan REST API lookups: IP host details, host search and result counts, passive DNS, forward and reverse DNS, and API credit status. Needs your own Shodan API key; only Shodan Search spends query credits.",
     description: PACK_PAGE,

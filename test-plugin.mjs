@@ -763,9 +763,45 @@ const DEVICE_CERT = {
     check("retain throw: the lookup still succeeds", !(h instanceof Error) && h.counts.hosts === 1);
     check("retain throw: logged without the host's message", tlog.lines.some((l) => /Raw host result not kept/.test(l)) && !tlog.lines.some((l) => /blew up/.test(l)));
   }
-  // ---- only the pack version moved, which is what the update check compares
-  check("pack version is 2.8.0", pack.manifest.version === "2.8.0");
-  check("member versions unchanged", pack.plugins.map((p) => p.manifest.version).join() === "2.3.0,2.3.0,2.0.2,2.0.1,2.0.1,2.0.1,2.0.1");
+  // ---- query error hints with manual URLs (zero cost on success)
+  {
+    const net403 = makeNet(() => ({
+      status: 403,
+      body: { error: "Access denied (403 Forbidden) — OR operator requires Corporate plan" },
+    }));
+    const r = await countPlugin.run({
+      config: SKEY,
+      input: { selection: [] },
+      params: { query: "port:80 OR port:443" },
+      net: net403,
+      graph: makeGraph({}),
+      ...RUN,
+    });
+    check(
+      "count: 403 OR error includes tip and official docs URLs",
+      /OR\/AND/.test(r.summary) &&
+        r.summary.includes("https://help.shodan.io/the-basics/search-query-fundamentals") &&
+        r.summary.includes("https://www.shodan.io/search/filters"),
+    );
+    const net400 = makeNet(() => ({ status: 400, body: { error: "Invalid filter" } }));
+    const r2 = await searchPlugin.run({
+      config: SKEY,
+      input: { selection: [] },
+      params: { query: "badfilter:1" },
+      net: net400,
+      graph: makeGraph({}),
+      ...RUN,
+    });
+    check(
+      "search: 400 error includes syntax tip and official docs URLs",
+      /implicit AND/.test(r2.summary) &&
+        r2.summary.includes("https://help.shodan.io/the-basics/search-query-fundamentals") &&
+        r2.summary.includes("https://www.shodan.io/search/filters"),
+    );
+  }
+  // ---- pack & updated query member versions
+  check("pack version is 2.8.1", pack.manifest.version === "2.8.1");
+  check("member versions match", pack.plugins.map((p) => p.manifest.version).join() === "2.3.0,2.3.1,2.0.3,2.0.1,2.0.1,2.0.1,2.0.1");
 }
 
 // ================================================================ manifest: JS literal vs. JSON
