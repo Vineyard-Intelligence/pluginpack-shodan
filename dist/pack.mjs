@@ -196,14 +196,21 @@ function queryErrorMessage(r) {
   const base = keyMessage(r);
   if (r.status === 401 || r.status === 429 || r.status === 0) return base;
   const err = String(r.error || "");
-  if (r.status === 403 && /\b(OR|AND)\b|operator|corporate|access denied/i.test(err)) {
+  if (r.status === 403 && /\b(OR|AND)\b|operator|corporate/i.test(err)) {
     return (
       `${base} — Tip: this Shodan plan may reject OR/AND operators or restricted filters; ` +
       `use space-separated implicit AND or separate single-filter queries. ` +
       `Docs: ${SHODAN_SYNTAX_DOCS} (filters: ${SHODAN_FILTERS_DOCS}).`
     );
   }
-  if (r.status === 400 || r.status === 403 || r.status === 422) {
+  if (r.status === 403) {
+    return (
+      `${base} — This Shodan API key or plan does not permit this endpoint or filter ` +
+      `(check plan/credits with Shodan API Status, or use Shodan Count with facets without spending search credits). ` +
+      `Docs: ${SHODAN_SYNTAX_DOCS} (filters: ${SHODAN_FILTERS_DOCS}).`
+    );
+  }
+  if (r.status === 400 || r.status === 422) {
     return (
       `${base} — Check filter names/syntax (space = implicit AND, quote values with spaces, e.g. org:"Example Corp" port:443). ` +
       `Docs: ${SHODAN_SYNTAX_DOCS} (filters: ${SHODAN_FILTERS_DOCS}).`
@@ -337,6 +344,87 @@ async function sshHostKey(b64) {
   return { fingerprint_sha256: [...digest].map((b) => b.toString(16).padStart(2, "0")).join(""), key_type: keyType };
 }
 
+// RFC 1321 MD5 (WebCrypto has no MD5), used when Shodan includes raw favicon bytes so the
+// web.favicon_hash node carries every digest form alongside Shodan's signed MMH3.
+const MD5_SHIFT = [
+  7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+  4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15,
+  21,
+];
+const MD5_K = Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 2 ** 32) >>> 0);
+
+function md5Hex(bytes) {
+  const len = bytes.length;
+  const padded = new Uint8Array((((len + 8) >> 6) + 1) << 6);
+  padded.set(bytes);
+  padded[len] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(padded.length - 8, (len * 8) >>> 0, true);
+  view.setUint32(padded.length - 4, Math.floor((len * 8) / 2 ** 32) >>> 0, true);
+  let a0 = 0x67452301;
+  let b0 = 0xefcdab89;
+  let c0 = 0x98badcfe;
+  let d0 = 0x10325476;
+  for (let off = 0; off < padded.length; off += 64) {
+    let a = a0;
+    let b = b0;
+    let c = c0;
+    let d = d0;
+    for (let i = 0; i < 64; i++) {
+      let f;
+      let g;
+      if (i < 16) {
+        f = (b & c) | (~b & d);
+        g = i;
+      } else if (i < 32) {
+        f = (d & b) | (~d & c);
+        g = (5 * i + 1) % 16;
+      } else if (i < 48) {
+        f = b ^ c ^ d;
+        g = (3 * i + 5) % 16;
+      } else {
+        f = c ^ (b | ~d);
+        g = (7 * i) % 16;
+      }
+      f = (f + a + MD5_K[i] + view.getUint32(off + g * 4, true)) | 0;
+      a = d;
+      d = c;
+      c = b;
+      b = (b + ((f << MD5_SHIFT[i]) | (f >>> (32 - MD5_SHIFT[i])))) | 0;
+    }
+    a0 = (a0 + a) | 0;
+    b0 = (b0 + b) | 0;
+    c0 = (c0 + c) | 0;
+    d0 = (d0 + d) | 0;
+  }
+  const out = new DataView(new ArrayBuffer(16));
+  [a0, b0, c0, d0].forEach((w, i) => out.setUint32(i * 4, w, true));
+  return [...new Uint8Array(out.buffer)].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+/** Derive standard web.favicon_hash fields from Shodan's http.favicon object (mmh3 + raw bytes if present). */
+async function faviconData(entry) {
+  const out = {
+    hash_value: String(entry.hash),
+    hash_algorithm: "mmh3",
+    mmh3_hex: entry.hash.toString(16),
+    ...(entry.location ? { favicon_url: entry.location } : {}),
+  };
+  if (typeof entry.data === "string" && entry.data.trim()) {
+    try {
+      const bytes = Uint8Array.from(atob(entry.data.replace(/\s+/g, "")), (ch) => ch.charCodeAt(0));
+      if (bytes.length > 0) {
+        out.md5 = md5Hex(bytes);
+        const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+        out.sha256 = [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
+      }
+    } catch {
+      /* malformed base64 — keep MMH3 without extra digests */
+    }
+  }
+  return out;
+}
+
 /** "443: a; 8443: b" — the port says which listener a value came from, since each port of one IP
  *  can answer differently. Capped, saying how many were left out. */
 function byPort(m) {
@@ -357,7 +445,7 @@ const emptyAgg = (ip) => ({
   location: null,
   tags: new Set(),
   certs: new Map(), // SHA-256 fingerprint -> certificate properties
-  favicons: new Set(), // http.favicon.hash, Shodan's signed MMH3
+  favicons: new Map(), // http.favicon.hash (signed MMH3) -> { hash, data?, location? }
   sshKeys: new Set(), // ssh.key, the base64 key blob
   products: new Map(), // port -> "product version"
   titles: new Map(), // port -> http.title
@@ -371,8 +459,14 @@ function collectService(a, s) {
   for (const t of s.tags || []) if (t) a.tags.add(String(t));
   const cert = certOf(s);
   if (cert && !a.certs.has(cert.fingerprint_sha256)) a.certs.set(cert.fingerprint_sha256, cert);
-  const fav = s.http && s.http.favicon && s.http.favicon.hash;
-  if (Number.isInteger(fav)) a.favicons.add(fav);
+  const favObj = s.http && s.http.favicon;
+  const fav = favObj && favObj.hash;
+  if (Number.isInteger(fav)) {
+    const prev = a.favicons.get(fav);
+    const data = typeof favObj.data === "string" && favObj.data.trim() ? favObj.data : prev && prev.data;
+    const location = typeof favObj.location === "string" && favObj.location.trim() ? favObj.location.trim() : prev && prev.location;
+    a.favicons.set(fav, { hash: fav, ...(data ? { data } : {}), ...(location ? { location } : {}) });
+  }
   const key = s.ssh && s.ssh.key;
   if (typeof key === "string" && key.trim()) a.sshKeys.add(key);
   if (!s.port) return;
@@ -550,8 +644,8 @@ async function writeIp(ctx, agg, asNodeByAsn, existingIpId) {
     await ctx.graph.createEdge({ from: ipId, to: String(cNode.id), label: "presents certificate" });
     made.certs++;
   }
-  for (const hash of agg.favicons) {
-    const fNode = await ctx.graph.createNode({ type: "web.favicon_hash", data: { hash_value: String(hash), hash_algorithm: "mmh3" } });
+  for (const entry of agg.favicons.values()) {
+    const fNode = await ctx.graph.createNode({ type: "web.favicon_hash", data: await faviconData(entry) });
     await ctx.graph.createEdge({ from: ipId, to: String(fNode.id), label: "has favicon" });
     made.favicons++;
   }
@@ -621,7 +715,7 @@ const hostPlugin = {
     identifier: "run.vineyard.plugins.shodan_host",
     content_type: "vineyard:plugin",
     name: "Shodan Host",
-    version: "2.3.0",
+    version: "2.3.1",
     description:
       "Looks up each selected IP Address in Shodan and creates its Host with open ports (\"exposes\"), CVEs as Vulnerability nodes (\"affected by\", up to 25 per IP, highest CVSS first), reverse hostnames as Domain nodes (\"resolves to\"), its Autonomous System (\"announced by\"), Location (\"geolocated to\"), and what its services present: TLS Certificates (\"presents certificate\"), Favicon Hashes (\"has favicon\") and SSH Host Keys (\"presents host key\"). Fills the IP's country_code, organization, asn and reverse_dns, plus shodan_tags and, per port, shodan_products, shodan_http_title and shodan_jarm. Does not spend a query credit; needs a Shodan API key.",
     icon: "server",
@@ -744,7 +838,7 @@ const searchPlugin = {
     identifier: "run.vineyard.plugins.shodan_search",
     content_type: "vineyard:plugin",
     name: "Shodan Search",
-    version: "2.3.1",
+    version: "2.3.2",
     description:
       "Runs a Shodan host search from a query in the Run dialog (no selection) and creates up to 100 matching IP Address nodes per page, each with its Host (\"exposes\"), CVEs as Vulnerability nodes (\"affected by\", up to 25 per IP), hostnames as Domain nodes (\"resolves to\"), Autonomous System (\"announced by\"), Location (\"geolocated to\"), TLS Certificates (\"presents certificate\"), Favicon Hashes (\"has favicon\") and SSH Host Keys (\"presents host key\"), with shodan_tags and, per port, shodan_products, shodan_http_title and shodan_jarm on the IP. Spends 1 query credit when the query uses a filter or for any page after the first; needs a Shodan API key.",
     icon: "search",
@@ -867,7 +961,7 @@ const countPlugin = {
     identifier: "run.vineyard.plugins.shodan_count",
     content_type: "vineyard:plugin",
     name: "Shodan Count",
-    version: "2.0.3",
+    version: "2.0.4",
     description:
       "Counts the hosts matching a Shodan search query from the Run dialog (no selection) and reports the total and facet breakdowns (default: country, org, port, product) in the run summary; creates no nodes. Does not spend a query credit; needs a Shodan API key.",
     icon: "chart-bar",
@@ -886,7 +980,8 @@ const countPlugin = {
           type: "string",
           title: "Facets",
           default: "country:5,org:5,port:5,product:5",
-          description: "Comma-separated facet:count pairs; country:5,org:5,port:5,product:5 if not given. An empty string returns the total only.",
+          description:
+            "Comma-separated facet:count pairs; country:5,org:5,port:5,product:5 if not given (other facets include asn, domain, http.title, http.html_hash, ssl.cert.subject.cn). An empty string returns the total only.",
         },
       },
       required: ["query"],
@@ -1316,7 +1411,7 @@ export default {
     identifier: "run.vineyard.pluginpacks.shodan",
     content_type: "vineyard:pluginpack",
     name: "Shodan",
-    version: "2.8.1",
+    version: "2.8.2",
     summary:
       "Shodan REST API lookups: IP host details, host search and result counts, passive DNS, forward and reverse DNS, and API credit status. Needs your own Shodan API key; only Shodan Search spends query credits.",
     description: PACK_PAGE,

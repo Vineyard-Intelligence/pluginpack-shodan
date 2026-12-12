@@ -365,7 +365,7 @@ const DEVICE_CERT = {
         port: 443,
         product: "nginx",
         ssl: { cert: GITLAB_CERT, jarm: "29D29D00029D29D00041D41D00041D2AA5CE6A70DE7BA95AEF77A77B00A0AF" },
-        http: { title: " The only single product for the complete DevOps lifecycle - GitLab | GitLab ", favicon: { hash: 516963061, location: "https://about.gitlab.com:443/ico/favicon.ico" } },
+        http: { title: " The only single product for the complete DevOps lifecycle - GitLab | GitLab ", favicon: { hash: 516963061, location: "https://about.gitlab.com:443/ico/favicon.ico", data: "aGVsbG8=" } },
       },
       { port: 8443, ssl: { cert: DEVICE_CERT, jarm: "00000000000000000000000000000000000000000000000000000000000000" }, http: { favicon: { hash: -235701012 } } },
       { port: 8444, ssl: { cert: GITLAB_CERT } }, // the same certificate on a second port
@@ -395,6 +395,17 @@ const DEVICE_CERT = {
 
   const favs = of("web.favicon_hash");
   check("fp: favicon hashes keep Shodan's signed MMH3 as Web Recon writes it", favs.map((n) => n.data.hash_value).sort().join() === "-235701012,516963061" && favs.every((n) => n.data.hash_algorithm === "mmh3"));
+  const gitlabFav = favs.find((n) => n.data.hash_value === "516963061");
+  const negFav = favs.find((n) => n.data.hash_value === "-235701012");
+  check(
+    "fp: favicon data derives raw-byte MD5 and SHA-256 plus signed mmh3_hex and favicon_url",
+    gitlabFav &&
+      gitlabFav.data.mmh3_hex === (516963061).toString(16) &&
+      gitlabFav.data.favicon_url === "https://about.gitlab.com:443/ico/favicon.ico" &&
+      gitlabFav.data.md5 === "5d41402abc4b2a76b9719d911017c592" &&
+      gitlabFav.data.sha256 === "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+  );
+  check("fp: favicon without data keeps signed mmh3_hex and omits md5/sha256", negFav && negFav.data.mmh3_hex === (-235701012).toString(16) && !("md5" in negFav.data) && !("sha256" in negFav.data));
   check("fp: IP -> favicon edges labelled like Web Recon", edgesTo("has favicon").length === 2);
 
   const keys = of("infrastructure.ssh_host_key");
@@ -783,6 +794,22 @@ const DEVICE_CERT = {
         r.summary.includes("https://help.shodan.io/the-basics/search-query-fundamentals") &&
         r.summary.includes("https://www.shodan.io/search/filters"),
     );
+    const net403Plan = makeNet(() => ({ status: 403, body: null }));
+    const rPlan = await searchPlugin.run({
+      config: SKEY,
+      input: { selection: [] },
+      params: { query: "http.favicon.hash:1968401144" },
+      net: net403Plan,
+      graph: makeGraph({}),
+      ...RUN,
+    });
+    check(
+      "search: generic 403 reports Shodan plan/permission limit (not syntax) and stays within Shodan",
+      /plan does not permit/.test(rPlan.summary) &&
+        /Shodan Count/.test(rPlan.summary) &&
+        !/implicit AND/.test(rPlan.summary) &&
+        !/censys|virustotal/i.test(rPlan.summary),
+    );
     const net400 = makeNet(() => ({ status: 400, body: { error: "Invalid filter" } }));
     const r2 = await searchPlugin.run({
       config: SKEY,
@@ -800,8 +827,8 @@ const DEVICE_CERT = {
     );
   }
   // ---- pack & updated query member versions
-  check("pack version is 2.8.1", pack.manifest.version === "2.8.1");
-  check("member versions match", pack.plugins.map((p) => p.manifest.version).join() === "2.3.0,2.3.1,2.0.3,2.0.1,2.0.1,2.0.1,2.0.1");
+  check("pack version is 2.8.2", pack.manifest.version === "2.8.2");
+  check("member versions match", pack.plugins.map((p) => p.manifest.version).join() === "2.3.1,2.3.2,2.0.4,2.0.1,2.0.1,2.0.1,2.0.1");
 }
 
 // ================================================================ manifest: JS literal vs. JSON
