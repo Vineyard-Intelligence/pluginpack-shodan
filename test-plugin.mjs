@@ -363,11 +363,12 @@ const DEVICE_CERT = {
       { port: 2222, ssh: { key: "not a key blob!", fingerprint: "00:11" } },
       {
         port: 443,
+        timestamp: "2026-11-16T13:52:56.000000",
         product: "nginx",
         ssl: { cert: GITLAB_CERT, jarm: "29D29D00029D29D00041D41D00041D2AA5CE6A70DE7BA95AEF77A77B00A0AF" },
         http: { title: " The only single product for the complete DevOps lifecycle - GitLab | GitLab ", favicon: { hash: 516963061, location: "https://about.gitlab.com:443/ico/favicon.ico", data: "aGVsbG8=" } },
       },
-      { port: 8443, ssl: { cert: DEVICE_CERT, jarm: "00000000000000000000000000000000000000000000000000000000000000" }, http: { favicon: { hash: -235701012 } } },
+      { port: 8443, timestamp: "2026-12-11T09:10:00.000000", ssl: { cert: DEVICE_CERT, jarm: "00000000000000000000000000000000000000000000000000000000000000" }, http: { favicon: { hash: -235701012 } } },
       { port: 8444, ssl: { cert: GITLAB_CERT } }, // the same certificate on a second port
       { port: 9000 }, // a service with none of these fields
     ],
@@ -398,14 +399,15 @@ const DEVICE_CERT = {
   const gitlabFav = favs.find((n) => n.data.hash_value === "516963061");
   const negFav = favs.find((n) => n.data.hash_value === "-235701012");
   check(
-    "fp: favicon data derives raw-byte MD5 and SHA-256 plus signed mmh3_hex and favicon_url",
+    "fp: favicon data derives raw-byte MD5 and SHA-256 plus signed mmh3_hex, favicon_url and observed_at",
     gitlabFav &&
       gitlabFav.data.mmh3_hex === (516963061).toString(16) &&
       gitlabFav.data.favicon_url === "https://about.gitlab.com:443/ico/favicon.ico" &&
+      gitlabFav.data.observed_at === "2026-11-16T13:52:56.000000" &&
       gitlabFav.data.md5 === "5d41402abc4b2a76b9719d911017c592" &&
       gitlabFav.data.sha256 === "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
   );
-  check("fp: favicon without data keeps signed mmh3_hex and omits md5/sha256", negFav && negFav.data.mmh3_hex === (-235701012).toString(16) && !("md5" in negFav.data) && !("sha256" in negFav.data));
+  check("fp: favicon without data keeps signed mmh3_hex and observed_at, omits md5/sha256", negFav && negFav.data.mmh3_hex === (-235701012).toString(16) && negFav.data.observed_at === "2026-12-11T09:10:00.000000" && !("md5" in negFav.data) && !("sha256" in negFav.data));
   check("fp: IP -> favicon edges labelled like Web Recon", edgesTo("has favicon").length === 2);
 
   const keys = of("infrastructure.ssh_host_key");
@@ -419,6 +421,7 @@ const DEVICE_CERT = {
   check("fp: products written per port", upd.shodan_products === "22: OpenSSH 6.6.1p1; 443: nginx");
   check("fp: HTTP title written per port, trimmed", upd.shodan_http_title === "443: The only single product for the complete DevOps lifecycle - GitLab | GitLab");
   check("fp: JARM written per port, and an all-zero JARM (no handshake) is not", upd.shodan_jarm === "443: 29d29d00029d29d00041d41d00041d2aa5ce6a70de7ba95aef77a77b00a0af");
+  check("fp: per-port observation dates written to shodan_port_seen", upd.shodan_port_seen === "443: 2026-11-16; 8443: 2026-12-11");
   check("fp: no JARM, tag or product node", !graph.createdNodes.some((n) => /jarm|tag|technolog/.test(n.type)));
   check("fp: summary and counts name what was presented", /2 certificate\(s\), 2 favicon hash\(es\), 1 SSH host key\(s\)/.test(r.summary) && r.counts.certificates === 2 && r.counts.ssh_host_keys === 1);
 }
@@ -827,8 +830,8 @@ const DEVICE_CERT = {
     );
   }
   // ---- pack & updated query member versions
-  check("pack version is 2.8.2", pack.manifest.version === "2.8.2");
-  check("member versions match", pack.plugins.map((p) => p.manifest.version).join() === "2.3.1,2.3.2,2.0.4,2.0.1,2.0.1,2.0.1,2.0.1");
+  check("pack version is 2.8.3", pack.manifest.version === "2.8.3");
+  check("member versions match", pack.plugins.map((p) => p.manifest.version).join() === "2.3.2,2.3.3,2.0.4,2.0.1,2.0.1,2.0.1,2.0.1");
 }
 
 // ================================================================ manifest: JS literal vs. JSON

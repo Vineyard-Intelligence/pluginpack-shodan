@@ -409,6 +409,7 @@ async function faviconData(entry) {
     hash_algorithm: "mmh3",
     mmh3_hex: entry.hash.toString(16),
     ...(entry.location ? { favicon_url: entry.location } : {}),
+    ...(entry.observedAt ? { observed_at: entry.observedAt } : {}),
   };
   if (typeof entry.data === "string" && entry.data.trim()) {
     try {
@@ -445,11 +446,12 @@ const emptyAgg = (ip) => ({
   location: null,
   tags: new Set(),
   certs: new Map(), // SHA-256 fingerprint -> certificate properties
-  favicons: new Map(), // http.favicon.hash (signed MMH3) -> { hash, data?, location? }
+  favicons: new Map(), // http.favicon.hash (signed MMH3) -> { hash, data?, location?, observedAt? }
   sshKeys: new Set(), // ssh.key, the base64 key blob
   products: new Map(), // port -> "product version"
   titles: new Map(), // port -> http.title
   jarm: new Map(), // port -> ssl.jarm
+  portSeen: new Map(), // port -> YYYY-MM-DD from service timestamp
 });
 
 /** One service's fingerprints and banners. A search match IS one service; /shodan/host/{ip} lists
@@ -457,6 +459,8 @@ const emptyAgg = (ip) => ({
 function collectService(a, s) {
   if (!s) return;
   for (const t of s.tags || []) if (t) a.tags.add(String(t));
+  const ts = typeof s.timestamp === "string" && /^\d{4}-\d{2}-\d{2}/.test(s.timestamp) ? s.timestamp.trim() : "";
+  const seenDay = ts ? ts.slice(0, 10) : "";
   const cert = certOf(s);
   if (cert && !a.certs.has(cert.fingerprint_sha256)) a.certs.set(cert.fingerprint_sha256, cert);
   const favObj = s.http && s.http.favicon;
@@ -465,11 +469,21 @@ function collectService(a, s) {
     const prev = a.favicons.get(fav);
     const data = typeof favObj.data === "string" && favObj.data.trim() ? favObj.data : prev && prev.data;
     const location = typeof favObj.location === "string" && favObj.location.trim() ? favObj.location.trim() : prev && prev.location;
-    a.favicons.set(fav, { hash: fav, ...(data ? { data } : {}), ...(location ? { location } : {}) });
+    const observedAt = ts && (!prev || !prev.observedAt || ts > prev.observedAt) ? ts : prev && prev.observedAt;
+    a.favicons.set(fav, {
+      hash: fav,
+      ...(data ? { data } : {}),
+      ...(location ? { location } : {}),
+      ...(observedAt ? { observedAt } : {}),
+    });
   }
   const key = s.ssh && s.ssh.key;
   if (typeof key === "string" && key.trim()) a.sshKeys.add(key);
   if (!s.port) return;
+  if (seenDay) {
+    const prevDay = a.portSeen.get(s.port);
+    if (!prevDay || seenDay > prevDay) a.portSeen.set(s.port, seenDay);
+  }
   if (s.product) a.products.set(s.port, s.version ? `${s.product} ${s.version}` : String(s.product));
   const title = s.http && typeof s.http.title === "string" ? s.http.title.trim().slice(0, 200) : "";
   if (title) a.titles.set(s.port, title);
@@ -555,6 +569,7 @@ async function writeIp(ctx, agg, asNodeByAsn, existingIpId) {
     shodan_products: byPort(agg.products),
     shodan_http_title: byPort(agg.titles),
     shodan_jarm: byPort(agg.jarm),
+    shodan_port_seen: byPort(agg.portSeen),
   };
   // ip_address.asn is a bare integer (infrastructure 3.0). Shodan spells it 'AS13335'; the same
   // ASN_RE parse feeds the AS node below. AS0 ("not routed") is not an ASN to record on an IP.
@@ -715,9 +730,9 @@ const hostPlugin = {
     identifier: "run.vineyard.plugins.shodan_host",
     content_type: "vineyard:plugin",
     name: "Shodan Host",
-    version: "2.3.1",
+    version: "2.3.2",
     description:
-      "Looks up each selected IP Address in Shodan and creates its Host with open ports (\"exposes\"), CVEs as Vulnerability nodes (\"affected by\", up to 25 per IP, highest CVSS first), reverse hostnames as Domain nodes (\"resolves to\"), its Autonomous System (\"announced by\"), Location (\"geolocated to\"), and what its services present: TLS Certificates (\"presents certificate\"), Favicon Hashes (\"has favicon\") and SSH Host Keys (\"presents host key\"). Fills the IP's country_code, organization, asn and reverse_dns, plus shodan_tags and, per port, shodan_products, shodan_http_title and shodan_jarm. Does not spend a query credit; needs a Shodan API key.",
+      "Looks up each selected IP Address in Shodan and creates its Host with open ports (\"exposes\"), CVEs as Vulnerability nodes (\"affected by\", up to 25 per IP, highest CVSS first), reverse hostnames as Domain nodes (\"resolves to\"), its Autonomous System (\"announced by\"), Location (\"geolocated to\"), and what its services present: TLS Certificates (\"presents certificate\"), Favicon Hashes (\"has favicon\") and SSH Host Keys (\"presents host key\"). Fills the IP's country_code, organization, asn and reverse_dns, plus shodan_tags and, per port, shodan_products, shodan_http_title, shodan_jarm and shodan_port_seen. Does not spend a query credit; needs a Shodan API key.",
     icon: "server",
     license: "Apache-2.0",
     platforms: WEB,
@@ -838,9 +853,9 @@ const searchPlugin = {
     identifier: "run.vineyard.plugins.shodan_search",
     content_type: "vineyard:plugin",
     name: "Shodan Search",
-    version: "2.3.2",
+    version: "2.3.3",
     description:
-      "Runs a Shodan host search from a query in the Run dialog (no selection) and creates up to 100 matching IP Address nodes per page, each with its Host (\"exposes\"), CVEs as Vulnerability nodes (\"affected by\", up to 25 per IP), hostnames as Domain nodes (\"resolves to\"), Autonomous System (\"announced by\"), Location (\"geolocated to\"), TLS Certificates (\"presents certificate\"), Favicon Hashes (\"has favicon\") and SSH Host Keys (\"presents host key\"), with shodan_tags and, per port, shodan_products, shodan_http_title and shodan_jarm on the IP. Spends 1 query credit when the query uses a filter or for any page after the first; needs a Shodan API key.",
+      "Runs a Shodan host search from a query in the Run dialog (no selection) and creates up to 100 matching IP Address nodes per page, each with its Host (\"exposes\"), CVEs as Vulnerability nodes (\"affected by\", up to 25 per IP), hostnames as Domain nodes (\"resolves to\"), Autonomous System (\"announced by\"), Location (\"geolocated to\"), TLS Certificates (\"presents certificate\"), Favicon Hashes (\"has favicon\") and SSH Host Keys (\"presents host key\"), with shodan_tags and, per port, shodan_products, shodan_http_title, shodan_jarm and shodan_port_seen on the IP. Spends 1 query credit when the query uses a filter or for any page after the first; needs a Shodan API key.",
     icon: "search",
     license: "Apache-2.0",
     platforms: WEB,
@@ -1411,7 +1426,7 @@ export default {
     identifier: "run.vineyard.pluginpacks.shodan",
     content_type: "vineyard:pluginpack",
     name: "Shodan",
-    version: "2.8.2",
+    version: "2.8.3",
     summary:
       "Shodan REST API lookups: IP host details, host search and result counts, passive DNS, forward and reverse DNS, and API credit status. Needs your own Shodan API key; only Shodan Search spends query credits.",
     description: PACK_PAGE,
